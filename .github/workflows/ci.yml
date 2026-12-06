@@ -60,8 +60,13 @@ jobs:
           groups=$(curl -s localhost:9090/api/v1/rules | jq '.data.groups | length')
           echo "rule groups: $groups"
           [ "$groups" = 2 ]
+          # prometheus starts before grafana, so the first grafana probe fails. wait for the next scrape
+          for i in $(seq 1 20); do
+            failed=$(curl -s 'localhost:9090/api/v1/query?query=probe_success==0' | jq '.data.result | length')
+            [ "$failed" = 0 ] && break
+            sleep 3
+          done
           curl -s 'localhost:9090/api/v1/query?query=probe_success' | jq -r '.data.result[] | "\(.value[1])\t\(.metric.instance)"'
-          failed=$(curl -s 'localhost:9090/api/v1/query?query=probe_success==0' | jq '.data.result | length')
           [ "$failed" = 0 ]
 
       - name: grafana has the datasource and dashboard
