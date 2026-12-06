@@ -1,0 +1,80 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  PROMETHEUS: prom/prometheus:v3.5.0
+  ALERTMANAGER: prom/alertmanager:v0.28.1
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: prometheus config
+        run: docker run --rm -v "$PWD/prometheus:/etc/prometheus:ro" --entrypoint promtool $PROMETHEUS check config /etc/prometheus/prometheus.yml
+
+      - name: alert rule tests
+        run: docker run --rm -v "$PWD/prometheus:/p:ro" -w /p/tests --entrypoint promtool $PROMETHEUS test rules alerts_test.yml
+
+      - name: alertmanager config
+        run: |
+          am() { docker run --rm -v "$PWD/alertmanager:/am:ro" --entrypoint amtool $ALERTMANAGER "$@"; }
+          am check-config /am/alertmanager.yml
+          am config routes test --config.file=/am/alertmanager.yml --verify.receivers=oncall severity=critical
+          am config routes test --config.file=/am/alertmanager.yml --verify.receivers=default severity=warning
+
+      - name: dashboard json
+        run: jq empty grafana/dashboards/*.json
+
+  stack:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: start
+        run: |
+          echo "GRAFANA_ADMIN_PASSWORD=$(openssl rand -hex 16)" > .env
+          docker compose up -d --wait
+
+      - name: all targets up
+        run: |
+          for i in $(seq 1 30); do
+            down=$(curl -s localhost:9090/api/v1/targets | jq '[.data.activeTargets[] | select(.health != "up")] | length')
+            [ "$down" = 0 ] && break
+            sleep 2
+          done
+          curl -s localhost:9090/api/v1/targets | jq -r '.data.activeTargets[] | "\(.health)\t\(.labels.job)\t\(.labels.instance)"'
+          [ "$down" = 0 ]
+
+      - name: rules loaded and probes work
+        run: |
+          groups=$(curl -s localhost:9090/api/v1/rules | jq '.data.groups | length')
+          echo "rule groups: $groups"
+          [ "$groups" = 2 ]
+          curl -s 'localhost:9090/api/v1/query?query=probe_success' | jq -r '.data.result[] | "\(.value[1])\t\(.metric.instance)"'
+          failed=$(curl -s 'localhost:9090/api/v1/query?query=probe_success==0' | jq '.data.result | length')
+          [ "$failed" = 0 ]
+
+      - name: grafana has the datasource and dashboard
+        run: |
+          source .env
+          g() { curl -sf -u "admin:$GRAFANA_ADMIN_PASSWORD" "localhost:3000$1"; }
+          g /api/datasources/uid/prometheus/health | jq -e '.status == "OK"'
+          g /api/dashboards/uid/server-overview | jq -e '.dashboard.title == "Server overview"'
+
+      - name: logs
+        if: failure()
+        run: docker compose logs --tail 50
+
+      - name: stop
+        if: always()
+        run: docker compose down -v
