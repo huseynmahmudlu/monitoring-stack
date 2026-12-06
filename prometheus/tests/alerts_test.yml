@@ -1,0 +1,83 @@
+rule_files:
+  - ../rules/alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: target down for 2 minutes
+    interval: 1m
+    input_series:
+      - series: 'up{job="node", instance="node-exporter:9100"}'
+        values: "1 1 0 0 0 0"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: InstanceDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: InstanceDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: node
+              instance: node-exporter:9100
+            exp_annotations:
+              summary: "node target node-exporter:9100 is down"
+
+  - name: disk at 10% free is a warning, not critical
+    interval: 1m
+    input_series:
+      - series: 'node_filesystem_avail_bytes{instance="web1", mountpoint="/", fstype="ext4"}'
+        values: "10x20"
+      - series: 'node_filesystem_size_bytes{instance="web1", mountpoint="/", fstype="ext4"}'
+        values: "100x20"
+      - series: 'node_filesystem_avail_bytes{instance="web1", mountpoint="/run", fstype="tmpfs"}'
+        values: "1x20"
+      - series: 'node_filesystem_size_bytes{instance="web1", mountpoint="/run", fstype="tmpfs"}'
+        values: "100x20"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: DiskAlmostFull
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: web1
+              mountpoint: /
+              fstype: ext4
+            exp_annotations:
+              summary: "/ on web1 has 10% free"
+      - eval_time: 15m
+        alertname: DiskFull
+        exp_alerts: []
+
+  - name: endpoint down
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox", instance="https://example.com"}'
+        values: "1 0 0 0 0"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: EndpointDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: blackbox
+              instance: https://example.com
+            exp_annotations:
+              summary: "https://example.com is not responding"
+
+  # time() starts at 0 in tests, so the value is just the seconds left
+  - name: cert with 10 days left
+    interval: 1m
+    input_series:
+      - series: 'probe_ssl_earliest_cert_expiry{job="blackbox", instance="https://example.com"}'
+        values: "864000x70"
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: CertExpiresSoon
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: blackbox
+              instance: https://example.com
+            exp_annotations:
+              summary: "cert for https://example.com expires in 10 days"
